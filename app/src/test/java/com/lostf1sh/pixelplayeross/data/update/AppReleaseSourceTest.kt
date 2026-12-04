@@ -1,6 +1,12 @@
 package com.lostf1sh.pixelplayeross.data.update
 
 import com.google.common.truth.Truth.assertThat
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.Test
@@ -86,6 +92,52 @@ class AppReleaseSourceTest {
         assertThat(UpdateChannel.ofVersionName("0.3.0")).isEqualTo(UpdateChannel.STABLE)
         assertThat(UpdateChannel.ofVersionName("0.3.0-alpha.16")).isEqualTo(UpdateChannel.ALPHA)
         assertThat(UpdateChannel.ofVersionName("0.3.0-pr.137.ba94188")).isEqualTo(UpdateChannel.ALPHA)
+    }
+
+    @Test
+    fun `parseNextLinkUrl extracts GitHub API next page and rejects untrusted origins`() {
+        val valid = """<https://api.github.com/repositories/1/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repositories/1/releases?per_page=100&page=4>; rel="last""""
+        assertThat(AppReleaseSource.parseNextLinkUrl(valid))
+            .isEqualTo("https://api.github.com/repositories/1/releases?per_page=100&page=2")
+
+        val onlyPrev = """<https://api.github.com/repositories/1/releases?per_page=100&page=1>; rel="prev""""
+        assertThat(AppReleaseSource.parseNextLinkUrl(onlyPrev)).isNull()
+
+        val untrusted = """<https://evil.example.com/releases?page=2>; rel="next""""
+        assertThat(AppReleaseSource.parseNextLinkUrl(untrusted)).isNull()
+    }
+
+    @Test
+    fun `fetchLatestAlpha follows Link next header when page one has no installable alpha`() {
+        val requestedUrls = mutableListOf<String>()
+        val page2Url = "https://api.github.com/repos/PixelPlayerHQ/PixelPlayerOSS/releases?per_page=100&page=2"
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                requestedUrls.add(url)
+                val (body, link) = if (url == page2Url) {
+                    "[${release("v0.5.0-alpha.2")}]" to null
+                } else {
+                    "[${release("v0.4.0", prerelease = false)}]" to """<$page2Url>; rel="next""""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .apply { if (link != null) header("Link", link) }
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val source = AppReleaseSource(client)
+        val found = source.fetchLatestAlpha(supportedAbis = listOf("arm64-v8a"))
+
+        assertThat(found?.versionName).isEqualTo("0.5.0-alpha.2")
+        assertThat(requestedUrls).hasSize(2)
+        assertThat(requestedUrls[1]).isEqualTo(page2Url)
     }
 
     private fun alphaRelease(versionName: String) = AppRelease(

@@ -31,20 +31,37 @@ class AppReleaseSource @Inject constructor(
     suspend fun latest(channel: UpdateChannel): AppRelease? = withContext(Dispatchers.IO) {
         when (channel) {
             UpdateChannel.STABLE -> parseFdroidPackage(getJson("$FDROID_API/$PUBLISHED_PACKAGE"), PUBLISHED_PACKAGE)
-            UpdateChannel.ALPHA -> parseLatestAlpha(
-                JSONArray(getBody(GITHUB_RELEASES_API)),
-                supportedAbis = Build.SUPPORTED_ABIS.toList()
-            )
+            UpdateChannel.ALPHA -> fetchLatestAlpha(Build.SUPPORTED_ABIS.toList())
         }
+    }
+
+    internal fun fetchLatestAlpha(
+        supportedAbis: List<String>,
+        initialUrl: String = GITHUB_RELEASES_API
+    ): AppRelease? {
+        var nextUrl: String? = initialUrl
+        val visitedUrls = HashSet<String>()
+        var pageCount = 0
+
+        while (nextUrl != null && pageCount < MAX_GITHUB_RELEASE_PAGES && visitedUrls.add(nextUrl)) {
+            pageCount++
+            val (body, linkHeader) = getPage(nextUrl)
+            val found = parseLatestAlpha(JSONArray(body), supportedAbis)
+            if (found != null) return found
+            nextUrl = parseNextLinkUrl(linkHeader)
+        }
+        return null
     }
 
     private fun getJson(url: String): JSONObject = JSONObject(getBody(url))
 
-    private fun getBody(url: String): String {
+    private fun getBody(url: String): String = getPage(url).first
+
+    private fun getPage(url: String): Pair<String, String?> {
         val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} from $url")
-            return response.body.string()
+            return response.body.string() to response.header("Link")
         }
     }
 
@@ -55,8 +72,18 @@ class AppReleaseSource @Inject constructor(
         internal const val PUBLISHED_PACKAGE = "com.lostf1sh.pixelplayeross"
         private const val FDROID_API = "https://f-droid.org/api/v1/packages"
         private const val FDROID_REPO = "https://f-droid.org/repo"
+        private const val GITHUB_API_PREFIX = "https://api.github.com/"
+        private const val MAX_GITHUB_RELEASE_PAGES = 5
         private const val GITHUB_RELEASES_API =
-            "https://api.github.com/repos/PixelPlayerHQ/PixelPlayerOSS/releases?per_page=30"
+            "https://api.github.com/repos/PixelPlayerHQ/PixelPlayerOSS/releases?per_page=100"
+
+        private val LINK_NEXT_REGEX = Regex("""<([^>]+)>;\s*rel="next"""")
+
+        internal fun parseNextLinkUrl(linkHeader: String?): String? {
+            if (linkHeader.isNullOrBlank()) return null
+            val url = LINK_NEXT_REGEX.find(linkHeader)?.groupValues?.getOrNull(1)?.trim() ?: return null
+            return url.takeIf { it.startsWith(GITHUB_API_PREFIX) }
+        }
 
         fun fdroidPageUrl(packageName: String) = "https://f-droid.org/packages/$packageName/"
 

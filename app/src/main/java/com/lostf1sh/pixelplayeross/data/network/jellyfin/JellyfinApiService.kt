@@ -1,6 +1,7 @@
 package com.lostf1sh.pixelplayeross.data.network.jellyfin
 
 import com.lostf1sh.pixelplayeross.data.jellyfin.model.JellyfinCredentials
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -31,6 +32,7 @@ class JellyfinApiService @Inject constructor(
         private const val CLIENT_VERSION = "1.0"
         private const val DEVICE_NAME = "Android"
         private const val DEVICE_ID = "PixelPlayerOSS-Android"
+        internal const val DEFAULT_PAGE_SIZE = 500
     }
 
     @Volatile
@@ -104,6 +106,7 @@ class JellyfinApiService @Inject constructor(
                     Result.success(Pair(accessToken, userId))
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Timber.e(e, "$TAG: Authentication failed")
                 Result.failure(e)
             }
@@ -143,6 +146,7 @@ class JellyfinApiService @Inject constructor(
                     Result.success(body)
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Timber.e(e, "$TAG: !!! FAILED GET $path")
                 Result.failure(e)
             }
@@ -150,7 +154,7 @@ class JellyfinApiService @Inject constructor(
     }
 
     private suspend fun requestJson(path: String, params: Map<String, String> = emptyMap()): Result<JSONObject> {
-        return request(path, params).map { JSONObject(it) }
+        return request(path, params).mapCatching { JSONObject(it) }
     }
 
     private suspend fun sendMethod(method: String, path: String): Result<String> {
@@ -184,6 +188,7 @@ class JellyfinApiService @Inject constructor(
                     Result.success(body)
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Timber.e(e, "$TAG: !!! FAILED $method $path")
                 Result.failure(e)
             }
@@ -192,7 +197,7 @@ class JellyfinApiService @Inject constructor(
 
     suspend fun getFavoriteAudioIds(
         startIndex: Int = 0,
-        limit: Int = 500
+        limit: Int = DEFAULT_PAGE_SIZE
     ): Result<Pair<Int, List<String>>> {
         val cred = credentials ?: return Result.failure(Exception("No credentials"))
         val params = mapOf(
@@ -200,7 +205,9 @@ class JellyfinApiService @Inject constructor(
             "Recursive" to "true",
             "Filters" to "IsFavorite",
             "StartIndex" to startIndex.toString(),
-            "Limit" to limit.toString()
+            "Limit" to limit.toString(),
+            "SortBy" to "SortName",
+            "SortOrder" to "Ascending"
         )
         return requestJson("/Users/${cred.userId}/Items", params).map { response ->
             val totalCount = response.optInt("TotalRecordCount", 0)
@@ -292,7 +299,7 @@ class JellyfinApiService @Inject constructor(
     }
 
     /**
-     * Get songs in a specific album.
+     * Get songs in a specific album, paginating if needed.
      */
     suspend fun getAlbumItems(albumId: String): Result<List<JSONObject>> {
         val cred = credentials ?: return Result.failure(Exception("No credentials"))
@@ -304,30 +311,34 @@ class JellyfinApiService @Inject constructor(
             "SortOrder" to "Ascending"
         )
 
-        return requestJson("/Users/${cred.userId}/Items", params).map { response ->
-            val items = response.optJSONArray("Items")
-            (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }
-        }
+        return fetchAllPages(
+            path = "/Users/${cred.userId}/Items",
+            baseParams = params,
+            deduplicateById = true
+        )
     }
 
     /**
-     * Get all artists from the user's library.
+     * Get all artists from the user's library, paginating if needed.
      */
     suspend fun getArtists(): Result<List<JSONObject>> {
         val cred = credentials ?: return Result.failure(Exception("No credentials"))
         val params = mapOf(
             "Fields" to "PrimaryImageAspectRatio",
-            "UserId" to cred.userId!!
+            "UserId" to cred.userId!!,
+            "SortBy" to "SortName",
+            "SortOrder" to "Ascending"
         )
 
-        return requestJson("/Artists", params).map { response ->
-            val items = response.optJSONArray("Items")
-            (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }
-        }
+        return fetchAllPages(
+            path = "/Artists",
+            baseParams = params,
+            deduplicateById = true
+        )
     }
 
     /**
-     * Get the user's audio playlists.
+     * Get the user's audio playlists, paginating if needed.
      *
      * The request deliberately omits `MediaTypes=Audio`: since Jellyfin 10.10 playlists can hold
      * mixed content, so audio playlists are frequently reported with an empty or `Unknown`
@@ -339,19 +350,23 @@ class JellyfinApiService @Inject constructor(
         val params = mapOf(
             "IncludeItemTypes" to "Playlist",
             "Recursive" to "true",
-            "Fields" to "ChildCount"
+            "Fields" to "ChildCount",
+            "SortBy" to "SortName",
+            "SortOrder" to "Ascending"
         )
 
-        return requestJson("/Users/${cred.userId}/Items", params).map { response ->
-            val items = response.optJSONArray("Items")
-            (0 until (items?.length() ?: 0))
-                .mapNotNull { items?.optJSONObject(it) }
-                .filter { JellyfinResponseParser.isAudioPlaylist(it) }
-        }
+        return fetchAllPages(
+            path = "/Users/${cred.userId}/Items",
+            baseParams = params,
+            deduplicateById = true,
+            itemFilter = { JellyfinResponseParser.isAudioPlaylist(it) }
+        )
     }
 
     /**
-     * Get the tracks of a playlist. Non-audio children of a mixed-content playlist are skipped.
+     * Get the tracks of a playlist, paginating through large playlists so no tracks are
+     * truncated and no single response grows unbounded. Non-audio children of a mixed-content
+     * playlist are skipped while still advancing the server offset by the raw page count.
      */
     suspend fun getPlaylistItems(playlistId: String): Result<List<JSONObject>> {
         val cred = credentials ?: return Result.failure(Exception("No credentials"))
@@ -360,12 +375,76 @@ class JellyfinApiService @Inject constructor(
             "UserId" to cred.userId!!
         )
 
-        return requestJson("/Playlists/$playlistId/Items", params).map { response ->
-            val items = response.optJSONArray("Items")
-            (0 until (items?.length() ?: 0))
-                .mapNotNull { items?.optJSONObject(it) }
-                .filter { JellyfinResponseParser.isAudioItem(it) }
+        return fetchAllPages(
+            path = "/Playlists/$playlistId/Items",
+            baseParams = params,
+            deduplicateById = false,
+            itemFilter = { JellyfinResponseParser.isAudioItem(it) }
+        )
+    }
+
+    private suspend fun fetchAllPages(
+        path: String,
+        baseParams: Map<String, String>,
+        pageSize: Int = DEFAULT_PAGE_SIZE,
+        deduplicateById: Boolean,
+        itemFilter: (JSONObject) -> Boolean = { true }
+    ): Result<List<JSONObject>> {
+        val collected = mutableListOf<JSONObject>()
+        val seenIds = HashSet<String>()
+        var previousPageSignature: List<String>? = null
+        var startIndex = 0
+
+        while (true) {
+            val pageParams = LinkedHashMap<String, String>(baseParams.size + 2).apply {
+                putAll(baseParams)
+                put("StartIndex", startIndex.toString())
+                put("Limit", pageSize.toString())
+            }
+            val response = requestJson(path, pageParams).getOrElse { return Result.failure(it) }
+            val totalCount = response.optInt("TotalRecordCount", 0)
+            val itemsArray = response.optJSONArray("Items")
+            val rawItems = (0 until (itemsArray?.length() ?: 0)).mapNotNull { itemsArray?.optJSONObject(it) }
+            if (rawItems.isEmpty()) break
+
+            if (deduplicateById) {
+                var sawNonBlankId = false
+                var addedAnyNewId = false
+                for (item in rawItems) {
+                    val id = item.optString("Id").takeIf { it.isNotBlank() }
+                    if (id != null) {
+                        sawNonBlankId = true
+                        if (!seenIds.add(id)) continue
+                        addedAnyNewId = true
+                    }
+                    if (itemFilter(item)) {
+                        collected.add(item)
+                    }
+                }
+                if (sawNonBlankId && !addedAnyNewId) break
+            } else {
+                // Playlist items may legitimately repeat the same song Id, so prefer PlaylistItemId
+                // for progress detection and fall back to repeated page signature detection.
+                val playlistItemIds = rawItems.mapNotNull { it.optString("PlaylistItemId").takeIf { id -> id.isNotBlank() } }
+                if (playlistItemIds.isNotEmpty()) {
+                    if (playlistItemIds.none { seenIds.add(it) }) break
+                } else {
+                    val pageSignature = rawItems.map { it.optString("Id") }
+                    if (pageSignature.any { it.isNotBlank() } && pageSignature == previousPageSignature) break
+                    previousPageSignature = pageSignature
+                }
+                for (item in rawItems) {
+                    if (itemFilter(item)) {
+                        collected.add(item)
+                    }
+                }
+            }
+
+            startIndex += rawItems.size
+            if (!shouldContinueJellyfinPaging(startIndex, rawItems.size, pageSize, totalCount)) break
         }
+
+        return Result.success(collected)
     }
 
     suspend fun searchSongs(query: String, limit: Int = 30): Result<List<JSONObject>> {
@@ -428,5 +507,28 @@ class JellyfinApiService @Inject constructor(
                 ""
             }
         }
+    }
+}
+
+/**
+ * Decides whether another Jellyfin page request should be issued after receiving [pageItemCount]
+ * raw items ending at [startIndexAfterPage].
+ *
+ * When the server reports a positive `TotalRecordCount`, paging continues until [startIndexAfterPage]
+ * reaches it (handling server-capped page sizes smaller than [requestedPageSize]) and stops
+ * immediately once reached (avoiding a wasted trailing request on exact page-size multiples).
+ * When `TotalRecordCount` is absent or non-positive, falls back to checking whether the page was full.
+ */
+internal fun shouldContinueJellyfinPaging(
+    startIndexAfterPage: Int,
+    pageItemCount: Int,
+    requestedPageSize: Int,
+    totalRecordCount: Int
+): Boolean {
+    if (pageItemCount <= 0) return false
+    return if (totalRecordCount > 0) {
+        startIndexAfterPage < totalRecordCount
+    } else {
+        pageItemCount >= requestedPageSize
     }
 }

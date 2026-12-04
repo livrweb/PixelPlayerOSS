@@ -84,6 +84,43 @@ private const val SONG_LIST_PROJECTION = """
     mb_recording_id, mb_release_id, mb_artist_id
 """
 
+private const val QUALIFIED_SONG_LIST_PROJECTION = """
+    songs.id AS id,
+    songs.title AS title,
+    songs.artist_name AS artist_name,
+    songs.artist_id AS artist_id,
+    songs.album_artist AS album_artist,
+    songs.album_artist_id AS album_artist_id,
+    songs.album_name AS album_name,
+    songs.album_id AS album_id,
+    songs.content_uri_string AS content_uri_string,
+    songs.album_art_uri_string AS album_art_uri_string,
+    songs.duration AS duration,
+    songs.genre AS genre,
+    songs.file_path AS file_path,
+    songs.parent_directory_path AS parent_directory_path,
+    songs.is_favorite AS is_favorite,
+    NULL AS lyrics,
+    songs.track_number AS track_number,
+    songs.disc_number AS disc_number,
+    songs.year AS year,
+    songs.date_added AS date_added,
+    songs.mime_type AS mime_type,
+    songs.bitrate AS bitrate,
+    songs.sample_rate AS sample_rate,
+    songs.artists_json AS artists_json,
+    songs.source_type AS source_type,
+    songs.media_store_date_added AS media_store_date_added,
+    songs.media_store_date_modified AS media_store_date_modified,
+    songs.title_user_edited AS title_user_edited,
+    songs.artist_user_edited AS artist_user_edited,
+    songs.album_user_edited AS album_user_edited,
+    songs.genre_user_edited AS genre_user_edited,
+    songs.mb_recording_id AS mb_recording_id,
+    songs.mb_release_id AS mb_release_id,
+    songs.mb_artist_id AS mb_artist_id
+"""
+
 private const val LIBRARY_SONG_ORDER = """
     CASE WHEN :sortOrder = 'song_default_order' THEN track_number END ASC,
     CASE WHEN :sortOrder = 'song_title_az' THEN title END COLLATE NOCASE ASC,
@@ -817,7 +854,8 @@ interface MusicDao {
      * Room auto-generates the PagingSource implementation.
      */
     @Query("""
-        SELECT * FROM songs
+        SELECT """ + SONG_LIST_PROJECTION + """
+        FROM songs
         WHERE (:applyDirectoryFilter = 0 OR id < 0 OR parent_directory_path IN (:allowedParentDirs))
         AND (
             :filterMode = 0
@@ -873,7 +911,8 @@ interface MusicDao {
      * Joins songs with favorites table and supports multi-sort.
      */
     @Query("""
-        SELECT songs.* FROM songs
+        SELECT """ + QUALIFIED_SONG_LIST_PROJECTION + """
+        FROM songs
         INNER JOIN favorites ON songs.id = favorites.songId AND favorites.isFavorite = 1
         WHERE (:applyDirectoryFilter = 0 OR songs.id < 0 OR songs.parent_directory_path IN (:allowedParentDirs))
         AND (
@@ -939,7 +978,7 @@ interface MusicDao {
     ): List<SongEntity>
 
     @Query("""
-        SELECT """ + SONG_LIST_PROJECTION + """
+        SELECT """ + QUALIFIED_SONG_LIST_PROJECTION + """
         FROM songs
         INNER JOIN favorites ON songs.id = favorites.songId AND favorites.isFavorite = 1
         WHERE (:applyDirectoryFilter = 0 OR songs.id < 0 OR songs.parent_directory_path IN (:allowedParentDirs))
@@ -1011,7 +1050,8 @@ interface MusicDao {
      * Returns a PagingSource for search results, enabling efficient pagination for large result sets.
      */
     @Query("""
-        SELECT songs.* FROM songs
+        SELECT """ + QUALIFIED_SONG_LIST_PROJECTION + """
+        FROM songs
         INNER JOIN songs_fts ON songs_fts.rowid = songs.id
         WHERE (:applyDirectoryFilter = 0 OR songs.id < 0 OR songs.parent_directory_path IN (:allowedParentDirs))
         AND songs_fts MATCH :matchQuery

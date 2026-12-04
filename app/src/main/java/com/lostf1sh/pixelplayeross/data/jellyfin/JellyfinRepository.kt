@@ -25,6 +25,7 @@ import com.lostf1sh.pixelplayeross.data.jellyfin.model.JellyfinSong
 import com.lostf1sh.pixelplayeross.data.model.Song
 import com.lostf1sh.pixelplayeross.data.network.jellyfin.JellyfinApiService
 import com.lostf1sh.pixelplayeross.data.network.jellyfin.JellyfinResponseParser
+import com.lostf1sh.pixelplayeross.data.network.jellyfin.shouldContinueJellyfinPaging
 import com.lostf1sh.pixelplayeross.data.preferences.PlaylistPreferencesRepository
 import com.lostf1sh.pixelplayeross.data.preferences.UserPreferencesRepository
 import com.lostf1sh.pixelplayeross.data.stream.BulkSyncResult
@@ -482,11 +483,11 @@ class JellyfinRepository @Inject constructor(
                     // 2. Fetch all remote Jellyfin favorite audio IDs.
                     val remoteFavoriteIds = mutableSetOf<String>()
                     var startIndex = 0
-                    val pageSize = 500
+                    val pageSize = JellyfinApiService.DEFAULT_PAGE_SIZE
                     while (true) {
                         if (!isFavoriteSessionCurrent(sessionGen, accountKey)) return@withContext Result.success(Unit)
                         val page = api.getFavoriteAudioIds(startIndex = startIndex, limit = pageSize)
-                        val (_, ids) = page.getOrElse { error ->
+                        val (totalCount, ids) = page.getOrElse { error ->
                             if (isFavoriteSessionCurrent(sessionGen, accountKey)) {
                                 prefs.edit()
                                     .putString(KEY_FAVORITE_SYNC_ACCOUNT, accountKey)
@@ -498,9 +499,11 @@ class JellyfinRepository @Inject constructor(
                             return@withContext Result.failure(error)
                         }
                         if (ids.isEmpty()) break
+                        val sizeBefore = remoteFavoriteIds.size
                         remoteFavoriteIds.addAll(ids)
                         startIndex += ids.size
-                        if (ids.size < pageSize) break
+                        if (remoteFavoriteIds.size == sizeBefore) break
+                        if (!shouldContinueJellyfinPaging(startIndex, ids.size, pageSize, totalCount)) break
                     }
 
                     if (!isFavoriteSessionCurrent(sessionGen, accountKey)) return@withContext Result.success(Unit)
@@ -751,7 +754,7 @@ class JellyfinRepository @Inject constructor(
             try {
                 Timber.d("$TAG: Syncing library songs from server")
                 val allSongs = mutableListOf<JellyfinSong>()
-                val pageSize = 500
+                val pageSize = JellyfinApiService.DEFAULT_PAGE_SIZE
 
                 val musicLibraries = getLibraries()
                     .map { libraries -> libraries.filter { it.isMusic } }
@@ -778,22 +781,26 @@ class JellyfinRepository @Inject constructor(
 
                 for (parentId in parentIds) {
                     var startIndex = 0
+                    val seenItemIds = HashSet<String>()
                     while (true) {
                         val result = api.getMusicItems(
                             startIndex = startIndex,
                             limit = pageSize,
                             parentId = parentId
                         )
-                        val (_, items) = result.getOrElse { error ->
+                        val (totalCount, items) = result.getOrElse { error ->
                             Timber.w(error, "$TAG: Song fetch failed, keeping cached library")
                             return@withContext Result.failure(error)
                         }
                         if (items.isEmpty()) break
 
+                        val pageIds = items.mapNotNull { it.optString("Id").takeIf { id -> id.isNotBlank() } }
+                        if (pageIds.isNotEmpty() && pageIds.none { seenItemIds.add(it) }) break
+
                         val songs = JellyfinResponseParser.parseSongs(items)
                         allSongs.addAll(songs)
                         startIndex += items.size
-                        if (items.size < pageSize) break
+                        if (!shouldContinueJellyfinPaging(startIndex, items.size, pageSize, totalCount)) break
                     }
                 }
 

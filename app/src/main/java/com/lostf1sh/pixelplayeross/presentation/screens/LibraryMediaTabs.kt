@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -206,7 +208,7 @@ fun LibraryAlbumsTab(
 
     val refreshState = albums.loadState.refresh
     val reachedEndOfPagination = albums.loadState.append.endOfPaginationReached
-    val shouldShowInitialLoading = albums.itemCount == 0 && isLoading
+    val shouldShowInitialLoading = albums.itemCount == 0 && (isLoading || refreshState is LoadState.Loading)
 
     when {
         refreshState is LoadState.Error && albums.itemCount == 0 -> {
@@ -284,7 +286,7 @@ fun LibraryAlbumsTab(
             }
         }
 
-        albums.itemCount == 0 && refreshState is LoadState.NotLoading -> {
+        albums.itemCount == 0 && refreshState is LoadState.NotLoading && reachedEndOfPagination -> {
             LibraryExpressiveEmptyState(
                 tabId = LibraryTabId.ALBUMS,
                 storageFilter = storageFilter,
@@ -359,6 +361,25 @@ fun LibraryAlbumsTab(
                                             isLoading = true,
                                             customShape = itemShape
                                         )
+                                    }
+                                }
+
+                                if (albums.loadState.append is LoadState.Error) {
+                                    item(key = "albums_list_append_error", contentType = "albums_append_error") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Button(onClick = { albums.retry() }) {
+                                                Text(
+                                                    stringResource(R.string.library_retry),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -441,6 +462,29 @@ fun LibraryAlbumsTab(
                                         )
                                     }
                                 }
+
+                                if (albums.loadState.append is LoadState.Error) {
+                                    item(
+                                        key = "albums_grid_append_error",
+                                        contentType = "albums_append_error",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Button(onClick = { albums.retry() }) {
+                                                Text(
+                                                    stringResource(R.string.library_retry),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             val hasActiveSong by remember {
@@ -504,7 +548,7 @@ fun LibraryArtistsTab(
 
     val refreshState = artists.loadState.refresh
     val reachedEndOfPagination = artists.loadState.append.endOfPaginationReached
-    val shouldShowInitialLoading = artists.itemCount == 0 && isLoading
+    val shouldShowInitialLoading = artists.itemCount == 0 && (isLoading || refreshState is LoadState.Loading)
 
     when {
         refreshState is LoadState.Error && artists.itemCount == 0 -> {
@@ -550,7 +594,7 @@ fun LibraryArtistsTab(
             }
         }
 
-        artists.itemCount == 0 && refreshState is LoadState.NotLoading -> {
+        artists.itemCount == 0 && refreshState is LoadState.NotLoading && reachedEndOfPagination -> {
             LibraryExpressiveEmptyState(
                 tabId = LibraryTabId.ARTISTS,
                 storageFilter = storageFilter,
@@ -620,6 +664,25 @@ fun LibraryArtistsTab(
                                         isLoading = true,
                                         customShape = itemShape
                                     )
+                                }
+                            }
+
+                            if (artists.loadState.append is LoadState.Error) {
+                                item(key = "artists_append_error", contentType = "artists_append_error") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Button(onClick = { artists.retry() }) {
+                                            Text(
+                                                stringResource(R.string.library_retry),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
