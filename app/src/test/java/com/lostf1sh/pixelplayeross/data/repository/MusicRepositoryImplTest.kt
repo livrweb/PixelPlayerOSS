@@ -546,6 +546,47 @@ class MusicRepositoryImplTest {
         }
     }
 
+    @Nested
+    @DisplayName("Page Request Functions")
+    inner class PageRequestFunctions {
+        @Test
+        fun `page queries return empty immediately when limit is zero without hitting DAO`() = runTest(testDispatcher) {
+            assertTrue(musicRepository.getSongsPage(limit = 0, offset = 0).isEmpty())
+            assertTrue(musicRepository.getFavoriteSongsPage(limit = 0, offset = 0).isEmpty())
+            assertTrue(musicRepository.getAlbumsPage(limit = 0, offset = 0).isEmpty())
+            assertTrue(musicRepository.getArtistsPage(limit = 0, offset = 0).isEmpty())
+
+            coVerify(exactly = 0) { mockMusicDao.getSongsPage(any(), any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) { mockMusicDao.getFavoriteSongsPage(any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) { mockMusicDao.getAlbumsPage(any(), any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) { mockMusicDao.getArtistsPage(any(), any(), any(), any(), any(), any(), any()) }
+        }
+
+        @Test
+        fun `page queries clamp negative offset to zero and mark favorite page rows as favorite`() = runTest(testDispatcher) {
+            val favSong = createSongEntity(9L, "Fav", "Artist", "Pop", "/music/folder1/fav.mp3", "/music/folder1")
+                .copy(isFavorite = false)
+            coEvery {
+                mockMusicDao.getFavoriteSongsPage(any(), eq(true), any(), any(), eq(20), eq(0))
+            } returns listOf(favSong)
+
+            val page = musicRepository.getFavoriteSongsPage(limit = 20, offset = -5)
+
+            assertEquals(1, page.size)
+            assertTrue(page.single().isFavorite)
+            coVerify(exactly = 1) {
+                mockMusicDao.getFavoriteSongsPage(
+                    allowedParentDirs = listOf("/music/folder1", "/music/folder2"),
+                    applyDirectoryFilter = true,
+                    sortOrder = any(),
+                    filterMode = any(),
+                    limit = 20,
+                    offset = 0
+                )
+            }
+        }
+    }
+
     private fun createSongEntity(
         id: Long,
         title: String,

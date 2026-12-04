@@ -115,7 +115,7 @@ class LibraryStateHolder @Inject constructor(
             userPreferencesRepository.hideLocalMediaFlow
         ) { filter, hideLocal ->
             if (hideLocal) com.lostf1sh.pixelplayeross.data.model.StorageFilter.ONLINE else filter
-        }
+        }.distinctUntilChanged()
 
     private fun effectiveFoldersStorageFilter(
         selectedFilter: com.lostf1sh.pixelplayeross.data.model.StorageFilter
@@ -131,7 +131,9 @@ class LibraryStateHolder @Inject constructor(
     val songsPagingFlow: kotlinx.coroutines.flow.Flow<androidx.paging.PagingData<Song>> =
         kotlinx.coroutines.flow.combine(_currentSongSortOption, effectiveStorageFilter) { sort, filter ->
             sort to filter
-        }.flatMapLatest { (sortOption, filter) ->
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { (sortOption, filter) ->
             musicRepository.getPaginatedSongs(sortOption, filter)
         }
         .flowOn(Dispatchers.IO)
@@ -162,7 +164,9 @@ class LibraryStateHolder @Inject constructor(
             userPreferencesRepository.minTracksPerAlbumFlow
         ) { sort, filter, minTracks ->
             Triple(sort, filter, minTracks)
-        }.flatMapLatest { (sortOption, filter, minTracks) ->
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { (sortOption, filter, minTracks) ->
             musicRepository.getPaginatedAlbums(sortOption, filter, minTracks)
         }
         .flowOn(Dispatchers.IO)
@@ -171,7 +175,9 @@ class LibraryStateHolder @Inject constructor(
     val artistsPagingFlow: kotlinx.coroutines.flow.Flow<androidx.paging.PagingData<Artist>> =
         kotlinx.coroutines.flow.combine(_currentArtistSortOption, effectiveStorageFilter) { sort, filter ->
             sort to filter
-        }.flatMapLatest { (sortOption, filter) ->
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { (sortOption, filter) ->
             musicRepository.getPaginatedArtists(sortOption, filter)
         }
         .flowOn(Dispatchers.IO)
@@ -180,7 +186,9 @@ class LibraryStateHolder @Inject constructor(
     val favoritesPagingFlow: kotlinx.coroutines.flow.Flow<androidx.paging.PagingData<Song>> =
         kotlinx.coroutines.flow.combine(_currentFavoriteSortOption, effectiveStorageFilter) { sort, filter ->
             sort to filter
-        }.flatMapLatest { (sortOption, storageFilter) ->
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { (sortOption, storageFilter) ->
             musicRepository.getPaginatedFavoriteSongs(sortOption, storageFilter)
         }
         .flowOn(Dispatchers.IO)
@@ -188,6 +196,7 @@ class LibraryStateHolder @Inject constructor(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val favoriteSongCountFlow: kotlinx.coroutines.flow.Flow<Int> = effectiveStorageFilter
         .flatMapLatest { filter -> musicRepository.getFavoriteSongCountFlow(filter) }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
     // Genre already carries its colors and song count, so equal lists can be dropped here.

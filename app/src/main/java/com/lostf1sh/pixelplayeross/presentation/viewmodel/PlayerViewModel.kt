@@ -371,11 +371,12 @@ class PlayerViewModel @Inject constructor(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val playlistPickerFavoriteSongs: Flow<PagingData<Song>> = combine(
-        libraryStateHolder.currentSongSortOption,
+        libraryStateHolder.currentFavoriteSortOption,
         _playlistPickerStorageFilter
     ) { sortOption, storageFilter ->
         sortOption to storageFilter
     }
+        .distinctUntilChanged()
         .flatMapLatest { (sortOption, storageFilter) ->
             musicRepository.getPaginatedFavoriteSongs(
                 sortOption = sortOption,
@@ -391,6 +392,7 @@ class PlayerViewModel @Inject constructor(
     ) { sortOption, storageFilter ->
         sortOption to storageFilter
     }
+        .distinctUntilChanged()
         .flatMapLatest { (sortOption, storageFilter) ->
             musicRepository.getPaginatedSongs(
                 sortOption = sortOption,

@@ -440,7 +440,7 @@ class NavidromeRepository @Inject constructor(
                     emptySet()
                 }
 
-                val fetchedAlbums = if (folderFilterIds.isEmpty()) {
+                val fetchedAlbums = (if (folderFilterIds.isEmpty()) {
                     fetchAllAlbums(pageSize).getOrElse { error ->
                         Timber.w(error, "$TAG: Album fetch failed, keeping cached library")
                         return@withContext Result.failure(error)
@@ -455,20 +455,20 @@ class NavidromeRepository @Inject constructor(
                             }
                     }
                     albums
-                }
+                }).distinctBy { it.optString("id", "").ifBlank { System.identityHashCode(it).toString() } }
 
                 val totalAlbums = fetchedAlbums.size
                 val concurrencyLimit = 5
                 val semaphore = Semaphore(concurrencyLimit)
                 val processedCount = AtomicInteger(0)
 
-                val albumSongLists = coroutineScope {
+                val albumSongResults = coroutineScope {
                     fetchedAlbums.map { albumJson ->
                         async {
                             semaphore.withPermit {
                                 val albumId = albumJson.optString("id", "")
                                 val albumTitle = albumJson.optString("title", "Unknown Album")
-                                if (albumId.isBlank()) return@withPermit emptyList()
+                                if (albumId.isBlank()) return@withPermit Result.success(emptyList())
 
                                 val songsResult = api.getAlbum(albumId)
                                 val currentProcessed = processedCount.incrementAndGet()
@@ -481,11 +481,11 @@ class NavidromeRepository @Inject constructor(
 
                                 songsResult.fold(
                                     onSuccess = { songJsons ->
-                                        NavidromeResponseParser.parseSongs(songJsons)
+                                        Result.success(NavidromeResponseParser.parseSongs(songJsons))
                                     },
-                                    onFailure = {
-                                        Timber.w(it, "$TAG: Failed to fetch songs for album $albumId")
-                                        emptyList()
+                                    onFailure = { error ->
+                                        Timber.w(error, "$TAG: Failed to fetch songs for album $albumId")
+                                        Result.failure(error)
                                     }
                                 )
                             }
@@ -493,7 +493,19 @@ class NavidromeRepository @Inject constructor(
                     }.awaitAll()
                 }
 
-                allSongs.addAll(albumSongLists.flatten())
+                val firstAlbumFailure = albumSongResults.firstOrNull { it.isFailure }?.exceptionOrNull()
+                if (firstAlbumFailure != null) {
+                    val failedCount = albumSongResults.count { it.isFailure }
+                    Timber.w(
+                        firstAlbumFailure,
+                        "$TAG: $failedCount of $totalAlbums album song fetches failed, keeping cached library"
+                    )
+                    return@withContext Result.failure(firstAlbumFailure)
+                }
+
+                albumSongResults.forEach { result ->
+                    allSongs.addAll(result.getOrDefault(emptyList()))
+                }
 
                 if (allSongs.isEmpty()) {
                     Timber.d("$TAG: No library songs found on server")
@@ -527,9 +539,14 @@ class NavidromeRepository @Inject constructor(
     /**
      * Fetch all albums from server with pagination. A failed page request fails the
      * whole fetch — treating it as end-of-list would silently sync a partial library.
+     *
+     * Does not stop early on pages shorter than [pageSize] so servers with a lower max
+     * page size are fetched completely; instead stops on an empty page or when a page
+     * contains no unseen album IDs (guarding against servers that ignore `offset`).
      */
     private suspend fun fetchAllAlbums(pageSize: Int, musicFolderId: String? = null): Result<List<JSONObject>> {
         val allAlbums = mutableListOf<JSONObject>()
+        val seenAlbumIds = HashSet<String>()
         var offset = 0
 
         while (true) {
@@ -543,9 +560,20 @@ class NavidromeRepository @Inject constructor(
             val albumJsons = albumsResult.getOrElse { return Result.failure(it) }
             if (albumJsons.isEmpty()) break
 
-            allAlbums.addAll(albumJsons)
+            var sawNonBlankId = false
+            var addedNewAlbum = false
+            for (albumJson in albumJsons) {
+                val id = albumJson.optString("id", "").takeIf { it.isNotBlank() }
+                if (id != null) {
+                    sawNonBlankId = true
+                    if (!seenAlbumIds.add(id)) continue
+                    addedNewAlbum = true
+                }
+                allAlbums.add(albumJson)
+            }
+            if (sawNonBlankId && !addedNewAlbum) break
+
             offset += albumJsons.size
-            if (albumJsons.size < pageSize) break
         }
 
         return Result.success(allAlbums)

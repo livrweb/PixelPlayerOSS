@@ -142,9 +142,9 @@ class MusicRepositoryImpl @Inject constructor(
     data class CachedDirFilter(val allowedParentDirs: List<String> = emptyList(), val applyFilter: Boolean = false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val cachedDirFilter: StateFlow<CachedDirFilter> = combine(
-        userPreferencesRepository.allowedDirectoriesFlow,
-        userPreferencesRepository.blockedDirectoriesFlow
+    private val dirFilterFlow: Flow<CachedDirFilter> = combine(
+        userPreferencesRepository.allowedDirectoriesFlow.distinctUntilChanged(),
+        userPreferencesRepository.blockedDirectoriesFlow.distinctUntilChanged()
     ) { allowed, blocked -> allowed to blocked }
         .flatMapLatest { (allowed, blocked) ->
             if (blocked.isEmpty()) {
@@ -171,7 +171,13 @@ class MusicRepositoryImpl @Inject constructor(
                     }
             }
         }
-        .stateIn(repositoryScope, SharingStarted.Eagerly, CachedDirFilter())
+        .distinctUntilChanged()
+
+    private val cachedDirFilter: StateFlow<CachedDirFilter?> = dirFilterFlow
+        .stateIn(repositoryScope, SharingStarted.Eagerly, null)
+
+    private suspend fun currentDirFilter(): CachedDirFilter =
+        cachedDirFilter.value ?: dirFilterFlow.first()
 
     private fun List<Artist>.missingImageCandidates(): List<Pair<Long, String>> =
         asSequence()
@@ -214,30 +220,19 @@ class MusicRepositoryImpl @Inject constructor(
         storageFilter: StorageFilter,
         minTracks: Int
     ): Flow<PagingData<Album>> {
-        return combine(
-            userPreferencesRepository.allowedDirectoriesFlow,
-            userPreferencesRepository.blockedDirectoriesFlow
-        ) { allowedDirs, blockedDirs ->
-            allowedDirs to blockedDirs
-        }.flatMapLatest { (allowedDirs, blockedDirs) ->
-            flow {
-                val (allowedParentDirs, applyDirectoryFilter) =
-                    computeAllowedDirs(allowedDirs, blockedDirs)
-                emit(
-                    Pager(
-                        config = defaultLibraryPagingConfig,
-                        pagingSourceFactory = {
-                            musicDao.getAlbumsPaginated(
-                                allowedParentDirs = allowedParentDirs,
-                                applyDirectoryFilter = applyDirectoryFilter,
-                                filterMode = storageFilter.toFilterMode(),
-                                sortOrder = sortOption.storageKey,
-                                minTracks = minTracks
-                            )
-                        }
-                    ).flow
-                )
-            }.flatMapLatest { it }
+        return dirFilterFlow.flatMapLatest { filter ->
+            Pager(
+                config = defaultLibraryPagingConfig,
+                pagingSourceFactory = {
+                    musicDao.getAlbumsPaginated(
+                        allowedParentDirs = filter.allowedParentDirs,
+                        applyDirectoryFilter = filter.applyFilter,
+                        filterMode = storageFilter.toFilterMode(),
+                        sortOrder = sortOption.storageKey,
+                        minTracks = minTracks
+                    )
+                }
+            ).flow
         }.map { pagingData ->
             pagingData.map { entity -> entity.toAlbum() }
         }.flowOn(Dispatchers.IO)
@@ -249,42 +244,35 @@ class MusicRepositoryImpl @Inject constructor(
         storageFilter: StorageFilter
     ): Flow<PagingData<Artist>> {
         return combine(
-            userPreferencesRepository.allowedDirectoriesFlow,
-            userPreferencesRepository.blockedDirectoriesFlow,
-            userPreferencesRepository.groupByAlbumArtistFlow,
-            userPreferencesRepository.minTracksPerArtistFlow,
+            dirFilterFlow,
+            userPreferencesRepository.groupByAlbumArtistFlow.distinctUntilChanged(),
+            userPreferencesRepository.minTracksPerArtistFlow.distinctUntilChanged(),
             artistImageRepository.folderArtworkRevision
-        ) { allowedDirs, blockedDirs, groupByAlbumArtist, minTracks, _ ->
-            ArtistListConfig(allowedDirs, blockedDirs, groupByAlbumArtist, minTracks)
-        }.flatMapLatest { (allowedDirs, blockedDirs, groupByAlbumArtist, minTracks) ->
-            flow {
-                val (allowedParentDirs, applyDirectoryFilter) =
-                    computeAllowedDirs(allowedDirs, blockedDirs)
-                emit(
-                    Pager(
-                        config = defaultLibraryPagingConfig,
-                        pagingSourceFactory = {
-                            if (groupByAlbumArtist) {
-                                musicDao.getArtistsPaginatedByAlbumArtist(
-                                    allowedParentDirs = allowedParentDirs,
-                                    applyDirectoryFilter = applyDirectoryFilter,
-                                    filterMode = storageFilter.toFilterMode(),
-                                    sortOrder = sortOption.storageKey,
-                                    minTracks = minTracks
-                                )
-                            } else {
-                                musicDao.getArtistsPaginated(
-                                    allowedParentDirs = allowedParentDirs,
-                                    applyDirectoryFilter = applyDirectoryFilter,
-                                    filterMode = storageFilter.toFilterMode(),
-                                    sortOrder = sortOption.storageKey,
-                                    minTracks = minTracks
-                                )
-                            }
-                        }
-                    ).flow
-                )
-            }.flatMapLatest { it }
+        ) { filter, groupByAlbumArtist, minTracks, folderArtworkRevision ->
+            ArtistListConfig(filter, groupByAlbumArtist, minTracks, folderArtworkRevision)
+        }.distinctUntilChanged().flatMapLatest { (filter, groupByAlbumArtist, minTracks, _) ->
+            Pager(
+                config = defaultLibraryPagingConfig,
+                pagingSourceFactory = {
+                    if (groupByAlbumArtist) {
+                        musicDao.getArtistsPaginatedByAlbumArtist(
+                            allowedParentDirs = filter.allowedParentDirs,
+                            applyDirectoryFilter = filter.applyFilter,
+                            filterMode = storageFilter.toFilterMode(),
+                            sortOrder = sortOption.storageKey,
+                            minTracks = minTracks
+                        )
+                    } else {
+                        musicDao.getArtistsPaginated(
+                            allowedParentDirs = filter.allowedParentDirs,
+                            applyDirectoryFilter = filter.applyFilter,
+                            filterMode = storageFilter.toFilterMode(),
+                            sortOrder = sortOption.storageKey,
+                            minTracks = minTracks
+                        )
+                    }
+                }
+            ).flow
         }.map { pagingData ->
             pagingData.map { entity -> entity.toArtist().withFolderArtwork() }
         }.flowOn(Dispatchers.IO)
@@ -305,15 +293,16 @@ class MusicRepositoryImpl @Inject constructor(
         sortOption: SortOption,
         storageFilter: StorageFilter
     ): List<Song> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        if (limit == 0) return@withContext emptyList()
+        val filter = currentDirFilter()
         musicDao.getFavoriteSongsPage(
             allowedParentDirs = filter.allowedParentDirs,
             applyDirectoryFilter = filter.applyFilter,
             sortOrder = sortOption.storageKey,
             filterMode = storageFilter.toFilterMode(),
             limit = limit,
-            offset = offset
-        ).map { it.toSong() }
+            offset = offset.coerceAtLeast(0)
+        ).map { it.toSong().copy(isFavorite = true) }
     }
 
     override fun getFavoriteSongCountFlow(storageFilter: StorageFilter): Flow<Int> {
@@ -329,7 +318,8 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getRandomSongs(limit: Int): List<Song> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        if (limit <= 0) return@withContext emptyList()
+        val filter = currentDirFilter()
         musicDao.getRandomSongs(limit, filter.allowedParentDirs, filter.applyFilter).map { it.toSong() }
     }
 
@@ -339,14 +329,15 @@ class MusicRepositoryImpl @Inject constructor(
         sortOption: SortOption,
         storageFilter: StorageFilter
     ): List<Song> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        if (limit == 0) return@withContext emptyList()
+        val filter = currentDirFilter()
         musicDao.getSongsPage(
             allowedParentDirs = filter.allowedParentDirs,
             applyDirectoryFilter = filter.applyFilter,
             sortOrder = sortOption.storageKey,
             filterMode = storageFilter.toFilterMode(),
             limit = limit,
-            offset = offset,
+            offset = offset.coerceAtLeast(0),
             secondarySortOrder = sortOption.resolveSecondarySongSort(
                 userPreferencesRepository.songsSecondarySortOptionFlow.first()
             )?.storageKey
@@ -360,7 +351,8 @@ class MusicRepositoryImpl @Inject constructor(
         storageFilter: StorageFilter,
         minTracks: Int
     ): List<Album> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        if (limit == 0) return@withContext emptyList()
+        val filter = currentDirFilter()
         musicDao.getAlbumsPage(
             allowedParentDirs = filter.allowedParentDirs,
             applyDirectoryFilter = filter.applyFilter,
@@ -368,15 +360,15 @@ class MusicRepositoryImpl @Inject constructor(
             filterMode = storageFilter.toFilterMode(),
             minTracks = minTracks,
             limit = limit,
-            offset = offset
+            offset = offset.coerceAtLeast(0)
         ).map { it.toAlbum() }
     }
 
     private data class ArtistListConfig(
-        val allowedDirs: Set<String>,
-        val blockedDirs: Set<String>,
+        val dirFilter: CachedDirFilter,
         val groupByAlbumArtist: Boolean,
-        val minTracks: Int
+        val minTracks: Int,
+        val folderArtworkRevision: Long
     )
 
     override suspend fun getArtistsPage(
@@ -385,7 +377,8 @@ class MusicRepositoryImpl @Inject constructor(
         sortOption: SortOption,
         storageFilter: StorageFilter
     ): List<Artist> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        if (limit == 0) return@withContext emptyList()
+        val filter = currentDirFilter()
         val minTracks = userPreferencesRepository.minTracksPerArtistFlow.first()
         val pageQuery = if (userPreferencesRepository.groupByAlbumArtistFlow.first()) {
             musicDao::getArtistsPageByAlbumArtist
@@ -398,7 +391,7 @@ class MusicRepositoryImpl @Inject constructor(
             storageFilter.toFilterMode(),
             sortOption.storageKey,
             limit,
-            offset,
+            offset.coerceAtLeast(0),
             minTracks
         ).map { it.toArtist().withFolderArtwork() }
     }
@@ -848,7 +841,7 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getAllAlbumsOnce(storageFilter: StorageFilter, minTracks: Int): List<Album> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        val filter = currentDirFilter()
         musicDao.getAlbumsPage(
             allowedParentDirs = filter.allowedParentDirs,
             applyDirectoryFilter = filter.applyFilter,
@@ -861,7 +854,7 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getAllArtistsOnce(): List<Artist> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        val filter = currentDirFilter()
         musicDao.getArtistsWithSongCountsFiltered(
             allowedParentDirs = filter.allowedParentDirs,
             applyDirectoryFilter = filter.applyFilter,
@@ -1117,7 +1110,7 @@ class MusicRepositoryImpl @Inject constructor(
         sortOption: SortOption,
         storageFilter: com.lostf1sh.pixelplayeross.data.model.StorageFilter
     ): List<Long> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        val filter = currentDirFilter()
         musicDao.getSongIdsSorted(
             allowedParentDirs = filter.allowedParentDirs,
             applyDirectoryFilter = filter.applyFilter,
@@ -1133,7 +1126,7 @@ class MusicRepositoryImpl @Inject constructor(
         sortOption: SortOption,
         storageFilter: com.lostf1sh.pixelplayeross.data.model.StorageFilter
     ): List<Long> = withContext(Dispatchers.IO) {
-        val filter = cachedDirFilter.value
+        val filter = currentDirFilter()
         musicDao.getFavoriteSongIdsSorted(
             allowedParentDirs = filter.allowedParentDirs,
             applyDirectoryFilter = filter.applyFilter,

@@ -1596,7 +1596,10 @@ fun LibraryScreen(
                                             currentAlbumSortOption = playerUiState.currentAlbumSortOption,
                                             onAlbumClick = stableOnAlbumClick,
                                             isRefreshing = isRefreshing,
-                                            onRefresh = onRefresh,
+                                            onRefresh = {
+                                                onRefresh()
+                                                albumsLazyPagingItems.refresh()
+                                            },
                                             isSelectionMode = isAlbumSelectionMode,
                                             selectedAlbumIds = selectedAlbumIds,
                                             onAlbumLongPress = onAlbumLongPress,
@@ -1623,7 +1626,10 @@ fun LibraryScreen(
                                                 )
                                             },
                                             isRefreshing = isRefreshing,
-                                            onRefresh = onRefresh,
+                                            onRefresh = {
+                                                onRefresh()
+                                                artistsLazyPagingItems.refresh()
+                                            },
                                             isSelectionMode = isArtistSelectionMode,
                                             selectedArtistIds = selectedArtistIds,
                                             onArtistLongPress = onArtistLongPress,

@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
@@ -65,7 +66,8 @@ class MediaStoreSongRepository @Inject constructor(
         return favoritesDao.getFavoriteSongIdsOnce().toSet()
     }
 
-    private fun normalizePath(path: String): String = File(path).absolutePath
+    private fun normalizePath(path: String): String =
+        runCatching { File(path).canonicalPath }.getOrElse { File(path).absolutePath }
 
     private fun observeSongs(
         extraSelection: String? = null,
@@ -409,14 +411,12 @@ class MediaStoreSongRepository @Inject constructor(
                 val isFilterActive = blockedDirs.isNotEmpty()
 
                 while (cursor.moveToNext()) {
-                    val path = cursor.getString(pathCol)
+                    val path = cursor.getString(pathCol) ?: ""
                     if (isFilterActive) {
-                        if (isFilterActive) {
-                            val lastSlashIndex = path.lastIndexOf('/')
-                            val parentPath = if (lastSlashIndex != -1) path.substring(0, lastSlashIndex) else ""
-                            if (resolver.isBlocked(parentPath)) {
-                                continue
-                            }
+                        val lastSlashIndex = path.lastIndexOf('/')
+                        val parentPath = if (lastSlashIndex != -1) path.substring(0, lastSlashIndex) else ""
+                        if (resolver.isBlocked(parentPath)) {
+                            continue
                         }
                     }
                     ids.add(cursor.getLong(idCol))
@@ -443,6 +443,34 @@ class MediaStoreSongRepository @Inject constructor(
         )
     }
 
+    /**
+     * Reactive directory filter that recomputes allowed parent folders whenever either the
+     * allowed/blocked preferences or the set of song folders in Room changes, so newly synced
+     * folders immediately appear in paged lists without restarting.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val dirFilterFlow: Flow<Pair<List<String>, Boolean>> = combine(
+        userPreferencesRepository.allowedDirectoriesFlow.distinctUntilChanged(),
+        userPreferencesRepository.blockedDirectoriesFlow.distinctUntilChanged()
+    ) { allowedDirs, blockedDirs ->
+        allowedDirs to blockedDirs
+    }.flatMapLatest { (allowedDirs, blockedDirs) ->
+        if (blockedDirs.isEmpty()) {
+            flowOf(emptyList<String>() to false)
+        } else {
+            musicDao.getDistinctParentDirectoriesFlow()
+                .distinctUntilChanged()
+                .map { parentDirs ->
+                    DirectoryFilterUtils.computeAllowedParentDirs(
+                        allowedDirs = allowedDirs,
+                        blockedDirs = blockedDirs,
+                        getAllParentDirs = { parentDirs },
+                        normalizePath = ::normalizePath
+                    )
+                }
+        }
+    }.distinctUntilChanged()
+
     private val defaultPagingConfig = androidx.paging.PagingConfig(
         pageSize = 50,
         enablePlaceholders = true,
@@ -452,30 +480,24 @@ class MediaStoreSongRepository @Inject constructor(
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun getPaginatedSongs(sortOption: com.lostf1sh.pixelplayeross.data.model.SortOption, storageFilter: com.lostf1sh.pixelplayeross.data.model.StorageFilter): Flow<PagingData<Song>> {
         return combine(
-            userPreferencesRepository.allowedDirectoriesFlow,
-            userPreferencesRepository.blockedDirectoriesFlow,
-            userPreferencesRepository.songsSecondarySortOptionFlow
-        ) { allowedDirs, blockedDirs, secondarySort ->
-            Triple(allowedDirs, blockedDirs, sortOption.resolveSecondarySongSort(secondarySort))
-        }.distinctUntilChanged().flatMapLatest { (allowedDirs, blockedDirs, secondarySort) ->
-            kotlinx.coroutines.flow.flow {
-                val (allowedParentDirs, applyDirectoryFilter) =
-                    computeAllowedDirs(allowedDirs, blockedDirs)
-                emit(
-                    androidx.paging.Pager(
-                        config = defaultPagingConfig,
-                        pagingSourceFactory = {
-                            musicDao.getSongsPaginated(
-                                allowedParentDirs = allowedParentDirs,
-                                applyDirectoryFilter = applyDirectoryFilter,
-                                sortOrder = sortOption.storageKey,
-                                filterMode = storageFilter.value,
-                                secondarySortOrder = secondarySort?.storageKey
-                            )
-                        }
-                    ).flow
-                )
-            }.flatMapLatest { it }
+            dirFilterFlow,
+            userPreferencesRepository.songsSecondarySortOptionFlow.distinctUntilChanged()
+        ) { dirFilter, secondarySort ->
+            dirFilter to sortOption.resolveSecondarySongSort(secondarySort)
+        }.distinctUntilChanged().flatMapLatest { (dirFilter, secondarySort) ->
+            val (allowedParentDirs, applyDirectoryFilter) = dirFilter
+            androidx.paging.Pager(
+                config = defaultPagingConfig,
+                pagingSourceFactory = {
+                    musicDao.getSongsPaginated(
+                        allowedParentDirs = allowedParentDirs,
+                        applyDirectoryFilter = applyDirectoryFilter,
+                        sortOrder = sortOption.storageKey,
+                        filterMode = storageFilter.value,
+                        secondarySortOrder = secondarySort?.storageKey
+                    )
+                }
+            ).flow
         }.map { pagingData ->
             pagingData.map { entity -> entity.toSong() }
         }
@@ -486,29 +508,18 @@ class MediaStoreSongRepository @Inject constructor(
         sortOption: com.lostf1sh.pixelplayeross.data.model.SortOption,
         storageFilter: com.lostf1sh.pixelplayeross.data.model.StorageFilter
     ): Flow<PagingData<Song>> {
-        return combine(
-            userPreferencesRepository.allowedDirectoriesFlow,
-            userPreferencesRepository.blockedDirectoriesFlow
-        ) { allowedDirs, blockedDirs ->
-            allowedDirs to blockedDirs
-        }.flatMapLatest { (allowedDirs, blockedDirs) ->
-            kotlinx.coroutines.flow.flow {
-                val (allowedParentDirs, applyDirectoryFilter) =
-                    computeAllowedDirs(allowedDirs, blockedDirs)
-                emit(
-                    androidx.paging.Pager(
-                        config = defaultPagingConfig,
-                        pagingSourceFactory = {
-                            musicDao.getFavoriteSongsPaginated(
-                                allowedParentDirs = allowedParentDirs,
-                                applyDirectoryFilter = applyDirectoryFilter,
-                                sortOrder = sortOption.storageKey,
-                                filterMode = storageFilter.value
-                            )
-                        }
-                    ).flow
-                )
-            }.flatMapLatest { it }
+        return dirFilterFlow.flatMapLatest { (allowedParentDirs, applyDirectoryFilter) ->
+            androidx.paging.Pager(
+                config = defaultPagingConfig,
+                pagingSourceFactory = {
+                    musicDao.getFavoriteSongsPaginated(
+                        allowedParentDirs = allowedParentDirs,
+                        applyDirectoryFilter = applyDirectoryFilter,
+                        sortOrder = sortOption.storageKey,
+                        filterMode = storageFilter.value
+                    )
+                }
+            ).flow
         }.map { pagingData ->
             pagingData.map { entity -> entity.toSong().copy(isFavorite = true) }
         }
@@ -533,23 +544,12 @@ class MediaStoreSongRepository @Inject constructor(
     override fun getFavoriteSongCountFlow(
         storageFilter: com.lostf1sh.pixelplayeross.data.model.StorageFilter
     ): Flow<Int> {
-        return combine(
-            userPreferencesRepository.allowedDirectoriesFlow,
-            userPreferencesRepository.blockedDirectoriesFlow
-        ) { allowedDirs, blockedDirs ->
-            allowedDirs to blockedDirs
-        }.flatMapLatest { (allowedDirs, blockedDirs) ->
-            kotlinx.coroutines.flow.flow {
-                val (allowedParentDirs, applyDirectoryFilter) =
-                    computeAllowedDirs(allowedDirs, blockedDirs)
-                emit(Pair(allowedParentDirs, applyDirectoryFilter))
-            }.flatMapLatest { (allowedDirs, applyFilter) ->
-                musicDao.getFavoriteSongCount(
-                    allowedParentDirs = allowedDirs,
-                    applyDirectoryFilter = applyFilter,
-                    filterMode = storageFilter.value
-                )
-            }
+        return dirFilterFlow.flatMapLatest { (allowedDirs, applyFilter) ->
+            musicDao.getFavoriteSongCount(
+                allowedParentDirs = allowedDirs,
+                applyDirectoryFilter = applyFilter,
+                filterMode = storageFilter.value
+            )
         }
     }
 }

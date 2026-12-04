@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -207,7 +208,7 @@ fun LibrarySongsTab(
 
     val refreshState = songs.loadState.refresh
     val reachedEndOfPagination = songs.loadState.append.endOfPaginationReached
-    val shouldShowInitialLoading = songs.itemCount == 0 && isLoading
+    val shouldShowInitialLoading = songs.itemCount == 0 && (isLoading || refreshState is LoadState.Loading)
 
     when {
         refreshState is LoadState.Error && songs.itemCount == 0 -> {
@@ -298,7 +299,7 @@ fun LibrarySongsTab(
 
                             items(
                                 count = songs.itemCount,
-                                key = { index -> songs.peek(index)?.id ?: index },
+                                key = { index -> songs.peek(index)?.id ?: "song_placeholder_$index" },
                                 contentType = { "song" }
                             ) { index ->
                                 val song = songs[index]
@@ -347,6 +348,25 @@ fun LibrarySongsTab(
                                         onMoreOptionsClick = {},
                                         onClick = {}
                                      )
+                                }
+                            }
+
+                            if (songs.loadState.append is LoadState.Error) {
+                                item(key = "songs_append_error", contentType = "songs_append_error") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Button(onClick = { songs.retry() }) {
+                                            Text(
+                                                stringResource(R.string.library_retry),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

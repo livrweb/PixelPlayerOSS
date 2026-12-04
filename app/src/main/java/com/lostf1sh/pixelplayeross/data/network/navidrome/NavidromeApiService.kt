@@ -2,6 +2,7 @@ package com.lostf1sh.pixelplayeross.data.network.navidrome
 
 import com.lostf1sh.pixelplayeross.data.navidrome.model.NavidromeAuthMethod
 import com.lostf1sh.pixelplayeross.data.navidrome.model.NavidromeCredentials
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -165,6 +166,7 @@ class NavidromeApiService @Inject constructor(
                     Result.success(body)
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Timber.e(e, "$TAG: !!! FAILED GET $endpoint")
                 Result.failure(e)
             }
