@@ -101,6 +101,7 @@ import coil.request.ImageRequest
 import coil.size.Size
 import com.lostf1sh.pixelplayeross.R
 import com.lostf1sh.pixelplayeross.presentation.components.CollapsibleCommonTopBar
+import com.lostf1sh.pixelplayeross.presentation.components.Material3IconExportDialog
 import com.lostf1sh.pixelplayeross.presentation.components.MiniPlayerHeight
 import com.lostf1sh.pixelplayeross.presentation.components.SmartImage
 import com.lostf1sh.pixelplayeross.presentation.navigation.Screen
@@ -284,6 +285,8 @@ fun AboutScreen(
         }
     }
 
+    var showIconExportDialog by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .nestedScroll(nestedScrollConnection)
@@ -309,6 +312,7 @@ fun AboutScreen(
             item(key = "hero_card") {
                 AboutHeroCard(
                     versionName = versionName,
+                    onIconClick = { showIconExportDialog = true },
                     onVersionLongPress = {
                         navController.navigateSafely(Screen.EasterEgg.route)
                     },
@@ -390,11 +394,18 @@ fun AboutScreen(
             collapsedTitleStartPadding = 68.dp
         )
     }
+
+    if (showIconExportDialog) {
+        Material3IconExportDialog(
+            onDismiss = { showIconExportDialog = false },
+        )
+    }
 }
 
 @Composable
 private fun AboutHeroCard(
     versionName: String,
+    onIconClick: () -> Unit,
     onVersionLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -420,12 +431,13 @@ private fun AboutHeroCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
+                        onClick = onIconClick,
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.pixelplayer_base_monochrome),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.cd_about_export_icon),
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(10.dp).size(28.dp),
                         )
